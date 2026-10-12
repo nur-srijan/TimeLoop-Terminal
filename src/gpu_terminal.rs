@@ -141,10 +141,14 @@ impl GpuTerminalEmulator {
                     
                     if self.cursor_y < self.terminal_buffer.len() {
                         let line = &mut self.terminal_buffer[self.cursor_y];
-                        if self.cursor_x >= line.len() {
-                            line.push_str(&" ".repeat(self.cursor_x - line.len()));
+                        let mut chars: Vec<char> = line.chars().collect();
+                        if self.cursor_x >= chars.len() {
+                            chars.extend(std::iter::repeat(' ').take(self.cursor_x - chars.len()));
+                            chars.push(ch);
+                        } else {
+                            chars[self.cursor_x] = ch;
                         }
-                        line.insert(self.cursor_x, ch);
+                        *line = chars.into_iter().collect();
                         self.cursor_x += 1;
                     }
                 }
@@ -315,4 +319,44 @@ impl GpuTerminalEmulator {
 struct CommandOutput {
     output: String,
     exit_code: i32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+    use crate::storage::Storage;
+
+    #[test]
+    fn test_add_text_utf8_and_overwrite() {
+        let tmp_dir = TempDir::new().unwrap();
+        let db_path = tmp_dir.path().join("events.db");
+        let storage = Storage::with_path(db_path.to_str().unwrap()).unwrap();
+        let recorder = EventRecorder::with_storage("test_session", storage);
+        let mut term = GpuTerminalEmulator::new(recorder).unwrap();
+
+        // Multi-byte UTF-8 string containing symbols and emojis
+        term.add_text("⚡ [test] 👋 > Hello");
+        let content = term.get_terminal_content();
+        assert_eq!(content, "⚡ [test] 👋 > Hello");
+
+        // Carriage return and overwrite
+        term.add_text("\rOVERWRITE");
+        let content = term.get_terminal_content();
+        assert!(content.starts_with("OVERWRITE"));
+    }
+
+    #[test]
+    fn test_add_text_scrolling() {
+        let tmp_dir = TempDir::new().unwrap();
+        let db_path = tmp_dir.path().join("events.db");
+        let storage = Storage::with_path(db_path.to_str().unwrap()).unwrap();
+        let recorder = EventRecorder::with_storage("test_session", storage);
+        let mut term = GpuTerminalEmulator::new(recorder).unwrap();
+        term.terminal_height = 3;
+
+        term.add_text("Line 1\nLine 2\nLine 3\nLine 4");
+        let content = term.get_terminal_content();
+        assert_eq!(content, "Line 2\nLine 3\nLine 4");
+    }
 }

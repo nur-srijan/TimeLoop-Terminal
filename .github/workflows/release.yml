@@ -10,7 +10,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
+<<<<<<< HEAD
         os: [ubuntu-latest, macos-latest]
+=======
+        os: [ubuntu-latest, macos-latest, windows-latest]
+>>>>>>> fcef6a0c773f3cf220f5ef5d72a8ed3ae6404cd2
         target: ["aarch64"]
 
     steps:
@@ -20,7 +24,6 @@ jobs:
         uses: actions-rs/toolchain@v1
         with:
           toolchain: stable
-          profile: minimal
           override: true
 
       - name: Setup cargo cache
@@ -34,20 +37,9 @@ jobs:
 
       - name: Build release
         run: |
-          cargo build --release --features gui || true
-          # Build CLI-only binary too (in case GUI fails on some platforms)
-          cargo build --release || true
-
-      - name: Collect artifact
-        run: |
-          mkdir -p artifacts
-          BIN_NAME=timeloop-terminal
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            cp target/release/${BIN_NAME}.exe artifacts/${BIN_NAME}-${{ matrix.os }}.exe || true
-          else
-            cp target/release/${BIN_NAME} artifacts/${BIN_NAME}-${{ matrix.os }} || true
-          fi
-
+          cargo install cargo-bundle
+          cargo bundle --release --features gui || true
+          
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
