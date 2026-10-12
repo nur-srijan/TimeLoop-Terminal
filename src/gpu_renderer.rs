@@ -5,6 +5,7 @@ use wgpu::*;
 use winit::window::Window;
 use glam::Mat4;
 use bytemuck::{Pod, Zeroable};
+use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
 use crate::TimeLoopError;
 
 /// Core GPU renderer for text rendering with wgpu
@@ -109,9 +110,9 @@ pub struct TextShaper {
     // HarfBuzz context will be added here
 }
 
-/// Simple glyph rasterizer (placeholder for FreeType integration)
+/// Glyph rasterizer using ab_glyph with fallback font capabilities
 pub struct GlyphRasterizer {
-    // Placeholder for future FreeType integration
+    font: Option<FontArc>,
 }
 
 /// Rasterized glyph data
@@ -476,14 +477,14 @@ impl GpuRenderer {
         let output = self.surface.get_current_texture().map_err(|e| TimeLoopError::GpuError(e.to_string()))?;
         let view = output.texture.create_view(&TextureViewDescriptor::default());
         
-        // Unit quad vertices (hardcoded for now)
+        // Unit quad vertices from top-left (0,0) to bottom-right (1,1)
         let quad_vertices = [
-            -0.5, -0.5,
-             0.5, -0.5,
-             0.5,  0.5,
-            -0.5, -0.5,
-             0.5,  0.5,
-            -0.5,  0.5,
+            0.0, 0.0,
+            1.0, 0.0,
+            1.0, 1.0,
+            0.0, 0.0,
+            1.0, 1.0,
+            0.0, 1.0,
         ];
         let quad_buffer = self.device.create_buffer(&BufferDescriptor {
             label: Some("Quad Buffer"),
@@ -592,7 +593,6 @@ impl GlyphAtlas {
     
     /// Add a glyph to the atlas
     pub fn add_glyph(&mut self, _device: &Device, queue: &Queue, key: &GlyphKey) -> Result<(), TimeLoopError> {
-        // Rasterize the glyph using FreeType
         let rasterized = self.rasterizer.rasterize_glyph(
             &format!("{:x}", key.font_hash),
             key.glyph_id,
@@ -641,9 +641,9 @@ impl GlyphAtlas {
         Ok(())
     }
     
-    /// Load a font into the rasterizer (placeholder)
-    pub fn load_font(&mut self, _path: &std::path::Path) -> Result<u64, TimeLoopError> {
-        // Placeholder implementation
+    /// Load a font into the rasterizer
+    pub fn load_font(&mut self, path: &std::path::Path) -> Result<u64, TimeLoopError> {
+        self.rasterizer.load_font_file(path)?;
         Ok(0)
     }
 }
@@ -703,36 +703,64 @@ impl TextShaper {
     
     /// Shape text into glyph placements
     pub fn shape_text(&self, text: &str) -> Result<ShapedText, TimeLoopError> {
-        // For now, create simple glyph placements
-        // In a real implementation, this would use HarfBuzz
         let mut glyphs = Vec::new();
         let mut x = 0.0;
-        let y = 0.0;
-        
+        let mut y = 0.0;
+        let mut max_x = 0.0f32;
+        let font_size = 16.0f32;
+        let advance_step = 16.0f32;
+        let line_height = 20.0f32;
+        let tab_width = advance_step * 4.0;
+
         for (i, ch) in text.chars().enumerate() {
-            let glyph_key = GlyphKey {
-                font_hash: 0, // Placeholder
-                glyph_id: ch as u32,
-                size: 16,
-                scale: 1.0,
-            };
-            
-            glyphs.push(GlyphPlacement {
-                glyph_id: ch as u32,
-                x,
-                y,
-                advance: 16.0,
-                cluster: i as u32,
-                font_key: glyph_key,
-            });
-            
-            x += 16.0;
+            match ch {
+                '\n' => {
+                    y += line_height;
+                    x = 0.0;
+                }
+                '\r' => {
+                    x = 0.0;
+                }
+                '\t' => {
+                    x = ((x / tab_width).floor() + 1.0) * tab_width;
+                    max_x = max_x.max(x);
+                }
+                c if c.is_control() => {
+                    // Ignore non-printable control characters
+                }
+                _ => {
+                    let glyph_key = GlyphKey {
+                        font_hash: 0,
+                        glyph_id: ch as u32,
+                        size: font_size as u32,
+                        scale: 1.0,
+                    };
+
+                    glyphs.push(GlyphPlacement {
+                        glyph_id: ch as u32,
+                        x,
+                        y,
+                        advance: advance_step,
+                        cluster: i as u32,
+                        font_key: glyph_key,
+                    });
+
+                    x += advance_step;
+                    max_x = max_x.max(x);
+                }
+            }
         }
-        
+
+        let total_height = if glyphs.is_empty() && text.is_empty() {
+            0.0
+        } else {
+            y + line_height
+        };
+
         Ok(ShapedText {
             glyphs,
-            width: x,
-            height: 16.0,
+            width: max_x,
+            height: total_height,
         })
     }
 }
@@ -740,35 +768,115 @@ impl TextShaper {
 impl GlyphRasterizer {
     /// Create a new glyph rasterizer
     pub fn new() -> Result<Self, TimeLoopError> {
-        // Placeholder implementation
-        Ok(Self {})
-    }
-    
-    /// Load a font face (placeholder)
-    pub fn load_font(&mut self, _path: &std::path::Path, _face_index: i32) -> Result<String, TimeLoopError> {
-        // Placeholder implementation
-        Ok("default_font".to_string())
-    }
-    
-    /// Rasterize a glyph (placeholder)
-    pub fn rasterize_glyph(&mut self, _font_key: &str, _glyph_id: u32, size: u32, _scale: f32) -> Result<RasterizedGlyph, TimeLoopError> {
-        // Create a simple placeholder glyph (white square)
-        let width = size;
-        let height = size;
-        let mut pixels = Vec::new();
-        
-        for _y in 0..height {
-            for _x in 0..width {
-                pixels.extend_from_slice(&[255, 255, 255, 255]); // White RGBA
+        let mut rasterizer = Self { font: None };
+
+        // Try loading from FONT_PATH environment variable
+        if let Ok(font_path) = std::env::var("FONT_PATH") {
+            let _ = rasterizer.load_font_file(Path::new(&font_path));
+        }
+
+        // Try standard system font paths
+        if rasterizer.font.is_none() {
+            let system_fonts = [
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                "/System/Library/Fonts/Monaco.ttf",
+                "C:\\Windows\\Fonts\\consola.ttf",
+                "C:\\Windows\\Fonts\\arial.ttf",
+            ];
+            for path in &system_fonts {
+                if Path::new(path).exists() {
+                    if rasterizer.load_font_file(Path::new(path)).is_ok() {
+                        break;
+                    }
+                }
             }
         }
-        
+
+        Ok(rasterizer)
+    }
+
+    /// Load a font file into the rasterizer
+    pub fn load_font_file(&mut self, path: &Path) -> Result<(), TimeLoopError> {
+        let data = std::fs::read(path)
+            .map_err(|e| TimeLoopError::GpuError(format!("Failed to read font file {:?}: {}", path, e)))?;
+        let font = FontArc::try_from_vec(data)
+            .map_err(|e| TimeLoopError::GpuError(format!("Failed to parse font {:?}: {}", path, e)))?;
+        self.font = Some(font);
+        Ok(())
+    }
+
+    /// Load a font face
+    pub fn load_font(&mut self, path: &std::path::Path, _face_index: i32) -> Result<String, TimeLoopError> {
+        self.load_font_file(path)?;
+        Ok(path.to_string_lossy().to_string())
+    }
+
+    /// Rasterize a glyph
+    pub fn rasterize_glyph(&mut self, _font_key: &str, glyph_id: u32, size: u32, _scale: f32) -> Result<RasterizedGlyph, TimeLoopError> {
+        let ch = char::from_u32(glyph_id).unwrap_or('?');
+
+        if let Some(font) = &self.font {
+            let px_scale = PxScale::from(size as f32);
+            let scaled_glyph = font.as_scaled(px_scale).scaled_glyph(ch);
+            if let Some(outlined) = font.outline_glyph(scaled_glyph) {
+                let bounds = outlined.px_bounds();
+                let width = (bounds.width().ceil() as u32).max(1);
+                let height = (bounds.height().ceil() as u32).max(1);
+                let mut pixels = vec![0u8; (width * height * 4) as usize];
+
+                outlined.draw(|x, y, c| {
+                    if x < width && y < height {
+                        let idx = ((y * width + x) * 4) as usize;
+                        let alpha = (c * 255.0).clamp(0.0, 255.0) as u8;
+                        pixels[idx] = 255;
+                        pixels[idx + 1] = 255;
+                        pixels[idx + 2] = 255;
+                        pixels[idx + 3] = alpha;
+                    }
+                });
+
+                return Ok(RasterizedGlyph {
+                    width,
+                    height,
+                    bearing_x: bounds.min.x as i32,
+                    bearing_y: bounds.max.y as i32,
+                    advance: size as i32,
+                    pixels,
+                });
+            }
+        }
+
+        self.rasterize_fallback_glyph(ch, size)
+    }
+
+    fn rasterize_fallback_glyph(&self, ch: char, size: u32) -> Result<RasterizedGlyph, TimeLoopError> {
+        let width = (size / 2).max(1);
+        let height = size.max(1);
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+
+        if !ch.is_whitespace() {
+            for y in 0..height {
+                for x in 0..width {
+                    let is_border = x == 0 || x == width - 1 || y == 0 || y == height - 1 || x == y || (x + y == height);
+                    if is_border {
+                        let idx = ((y * width + x) * 4) as usize;
+                        pixels[idx] = 255;
+                        pixels[idx + 1] = 255;
+                        pixels[idx + 2] = 255;
+                        pixels[idx + 3] = 220;
+                    }
+                }
+            }
+        }
+
         Ok(RasterizedGlyph {
             width,
             height,
             bearing_x: 0,
-            bearing_y: size as i32,
-            advance: size as i32,
+            bearing_y: height as i32,
+            advance: width as i32,
             pixels,
         })
     }
@@ -786,6 +894,32 @@ pub struct AtlasRect {
 impl From<wgpu::Error> for TimeLoopError {
     fn from(err: wgpu::Error) -> Self {
         TimeLoopError::GpuError(err.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_text_shaper_multiline() {
+        let shaper = TextShaper::new().unwrap();
+        let multiline = "Line 1\nLine 2\rLine 2-Overwritten\tTabbed";
+        let shaped = shaper.shape_text(multiline).unwrap();
+
+        assert!(!shaped.glyphs.is_empty());
+        // Line height is 20.0, 2 lines should result in height of 40.0
+        assert_eq!(shaped.height, 40.0);
+        assert!(shaped.width > 0.0);
+    }
+
+    #[test]
+    fn test_text_shaper_empty() {
+        let shaper = TextShaper::new().unwrap();
+        let shaped = shaper.shape_text("").unwrap();
+        assert_eq!(shaped.glyphs.len(), 0);
+        assert_eq!(shaped.width, 0.0);
+        assert_eq!(shaped.height, 0.0);
     }
 }
 

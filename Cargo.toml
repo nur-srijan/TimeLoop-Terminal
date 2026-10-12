@@ -53,6 +53,7 @@ wgpu = "0.20"
 winit = "0.30"
 bytemuck = { version = "1.14", features = ["derive"] }
 glam = "0.25"
+ab_glyph = "0.2"
 
 rand = "0.8"
 
@@ -82,5 +83,5 @@ required-features = ["gui"]
 [features]
 default = []
 ai = ["dep:reqwest"]
-gui = ["dep:eframe"]
+gui = ["dep:eframe", "ai"]
 all = ["dep:reqwest", "dep:eframe"]

@@ -52,11 +52,11 @@ fn vs_main(vertex: VertexInput, instance: GlyphInstance) -> VertexOutput {
     let world_pos = instance.pos + vertex.position * instance.size;
     let clip_pos = uniforms.projection * vec4<f32>(world_pos, 0.0, 1.0);
     
-    // Calculate UV coordinates
+    // Calculate UV coordinates directly from unit quad position [0.0, 1.0]
     let uv = mix(
         instance.uv_rect.xy,  // u0, v0
         instance.uv_rect.zw,  // u1, v1
-        (vertex.position + 0.5)  // Convert from [-0.5, 0.5] to [0, 1]
+        vertex.position
     );
     
     // Unpack foreground color
@@ -76,9 +76,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Sample the atlas texture
     let atlas_sample = textureSample(atlas_texture, atlas_sampler, in.uv);
     
-    // For now, use simple alpha blending
-    // In a real implementation, this would handle SDF-based anti-aliasing
-    let alpha = atlas_sample.r;
+    // Use alpha channel for glyph coverage
+    let alpha = atlas_sample.a;
     
     // Apply foreground color
     let color = in.fg_color * alpha;
@@ -87,8 +86,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let time_diff = uniforms.time - in.time_created;
     let highlight_intensity = smoothstep(0.0, 1.0, 1.0 - time_diff * 0.1);
     
-    // Add subtle highlight for recent text
-    let highlight = vec4<f32>(0.2, 0.4, 1.0, 0.3) * highlight_intensity;
+    // Add subtle highlight for recent text, modulated by alpha so transparent areas stay transparent
+    let highlight = vec4<f32>(0.2, 0.4, 1.0, 0.3) * highlight_intensity * alpha;
     let final_color = color + highlight;
     
     return final_color;

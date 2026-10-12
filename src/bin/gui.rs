@@ -2,10 +2,25 @@
 
 use eframe::egui;
 use timeloop_terminal::{ReplayEngine, SessionManager};
+use std::sync::mpsc::{self, Receiver, Sender};
+use once_cell::sync::Lazy;
+use tokio::runtime::Runtime;
+
+static TOKIO_RUNTIME: Lazy<Runtime> = Lazy::new(|| {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("Failed to create Tokio runtime")
+});
 
 // Enhanced GUI app with comprehensive features
 struct TimeLoopGui {
+    // AI communication
+    ai_sender: Sender<Result<String, String>>,
+    ai_receiver: Receiver<Result<String, String>>,
+
     // Session management
+    session_manager: Option<SessionManager>,
     sessions: Vec<timeloop_terminal::session::Session>,
     selected: Option<String>,
     replay_summary: Option<timeloop_terminal::replay::ReplaySummary>,
@@ -20,6 +35,7 @@ struct TimeLoopGui {
     show_ai_panel: bool,
     show_import_dialog: bool,
     show_export_dialog: bool,
+    show_timeline_export_dialog: bool,
     
     // Settings
     api_keys: std::collections::HashMap<String, String>,
@@ -31,6 +47,7 @@ struct TimeLoopGui {
     ai_prompt: String,
     ai_response: String,
     ai_analyzing: bool,
+    ai_response_receiver: Option<mpsc::Receiver<timeloop_terminal::Result<String>>>,
     
     // Import/Export
     import_path: String,
@@ -43,8 +60,11 @@ struct TimeLoopGui {
 
 impl Default for TimeLoopGui {
     fn default() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
         let mut sessions = Vec::new();
-        if let Ok(sm) = SessionManager::new() {
+        let session_manager = SessionManager::new().ok();
+
+        if let Some(ref sm) = session_manager {
             if let Ok(list) = sm.list_sessions() {
                 sessions = list;
             }
@@ -56,6 +76,9 @@ impl Default for TimeLoopGui {
         api_keys.insert("local".to_string(), String::new());
         
         Self {
+            session_manager,
+            ai_sender: tx,
+            ai_receiver: rx,
             sessions,
             selected: None,
             replay_summary: None,
@@ -66,6 +89,7 @@ impl Default for TimeLoopGui {
             show_ai_panel: false,
             show_import_dialog: false,
             show_export_dialog: false,
+            show_timeline_export_dialog: false,
             api_keys,
             ai_model: "gpt-4".to_string(),
             theme: "Dark".to_string(),
@@ -73,6 +97,7 @@ impl Default for TimeLoopGui {
             ai_prompt: String::new(),
             ai_response: String::new(),
             ai_analyzing: false,
+            ai_response_receiver: None,
             import_path: String::new(),
             export_path: String::new(),
             error_message: None,
@@ -83,6 +108,53 @@ impl Default for TimeLoopGui {
 
 impl eframe::App for TimeLoopGui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Poll for AI response: prefer per-request receiver, otherwise fall back to global `ai_receiver`.
+        let mut response_received: Option<Result<String, String>> = None;
+        if let Some(ref rx) = self.ai_response_receiver {
+            match rx.try_recv() {
+                Ok(result) => {
+                    let msg = match result {
+                        Ok(s) => Ok(s),
+                        Err(e) => Err(e.to_string()),
+                    };
+                    response_received = Some(msg);
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint();
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    response_received = Some(Err("AI request channel disconnected unexpectedly".to_string()));
+                }
+            }
+        } else {
+            match self.ai_receiver.try_recv() {
+                Ok(result) => response_received = Some(result),
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint();
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    response_received = Some(Err("AI request channel disconnected unexpectedly".to_string()));
+                }
+            }
+        }
+
+        if let Some(result) = response_received {
+            self.ai_analyzing = false;
+            self.ai_response_receiver = None; // clear per-request receiver if any
+            match result {
+                Ok(response) => {
+                    self.ai_response = response;
+                    self.success_message = Some("AI response received".to_string());
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    self.ai_response = format!("Error: {}", msg);
+                    self.error_message = Some(format!("AI request failed: {}", msg));
+                }
+            }
+            ctx.request_repaint();
+        }
+
         // Clear messages after a delay
         if self.error_message.is_some() || self.success_message.is_some() {
             ctx.request_repaint();
@@ -307,6 +379,11 @@ impl eframe::App for TimeLoopGui {
             self.show_export_dialog(ctx);
         }
 
+        // Timeline export dialog
+        if self.show_timeline_export_dialog {
+            self.show_timeline_export_dialog(ctx);
+        }
+
         // Error/Success messages
         self.show_messages(ctx);
     }
@@ -314,9 +391,17 @@ impl eframe::App for TimeLoopGui {
 
 impl TimeLoopGui {
     fn refresh_sessions(&mut self) {
-        if let Ok(sm) = SessionManager::new() {
+        if let Some(ref sm) = self.session_manager {
             if let Ok(list) = sm.list_sessions() {
                 self.sessions = list;
+            }
+        } else {
+            // Attempt to re-initialize if it failed previously
+            if let Ok(sm) = SessionManager::new() {
+                 if let Ok(list) = sm.list_sessions() {
+                    self.sessions = list;
+                }
+                self.session_manager = Some(sm);
             }
         }
     }
@@ -335,7 +420,17 @@ impl TimeLoopGui {
     }
 
     fn create_new_session(&mut self) {
-        if let Ok(mut sm) = SessionManager::new() {
+        // Ensure we have a session manager
+        if self.session_manager.is_none() {
+             if let Ok(sm) = SessionManager::new() {
+                 self.session_manager = Some(sm);
+             } else {
+                 self.error_message = Some("Failed to initialize session manager".to_string());
+                 return;
+             }
+        }
+
+        if let Some(ref mut sm) = self.session_manager {
             let timestamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -355,8 +450,18 @@ impl TimeLoopGui {
     }
 
     fn delete_selected_session(&mut self) {
+        // Ensure we have a session manager
+        if self.session_manager.is_none() {
+             if let Ok(sm) = SessionManager::new() {
+                 self.session_manager = Some(sm);
+             } else {
+                 self.error_message = Some("Failed to initialize session manager".to_string());
+                 return;
+             }
+        }
+
         if let Some(ref session_id) = self.selected {
-            if let Ok(mut sm) = SessionManager::new() {
+            if let Some(ref mut sm) = self.session_manager {
                 match sm.delete_session(session_id) {
                     Ok(_) => {
                         self.success_message = Some("Session deleted successfully".to_string());
@@ -375,7 +480,36 @@ impl TimeLoopGui {
     fn analyze_session(&mut self) {
         if let Some(ref session_id) = self.selected {
             self.success_message = Some(format!("Analyzing session: {}", session_id));
-            // TODO: Implement actual analysis
+            self.ai_analyzing = true;
+            self.show_ai_panel = true;
+            self.ai_response = "Analyzing session... please wait.".to_string();
+
+            let session_id = session_id.clone();
+            let model = self.ai_model.clone();
+            let api_key = self.api_keys.get("openai").cloned().or_else(|| self.api_keys.get("anthropic").cloned());
+            let tx = self.ai_sender.clone();
+
+            TOKIO_RUNTIME.spawn(async move {
+                let res = {
+                    #[cfg(feature = "ai")]
+                    {
+                        timeloop_terminal::ai::summarize_session(&session_id, &model, api_key).await
+                    }
+                    #[cfg(not(feature = "ai"))]
+                    {
+                        Err(timeloop_terminal::TimeLoopError::Configuration(format!(
+                            "AI feature not enabled. Cannot analyze session '{}' with model '{}'. Please run with --features ai",
+                            session_id, model
+                        )))
+                    }
+                };
+
+                let msg = match res {
+                    Ok(summary) => Ok(summary),
+                    Err(e) => Err(e.to_string()),
+                };
+                let _ = tx.send(msg);
+            });
         } else {
             self.error_message = Some("No session selected for analysis".to_string());
         }
@@ -383,8 +517,8 @@ impl TimeLoopGui {
 
     fn export_timeline(&mut self) {
         if let Some(ref session_id) = self.selected {
-            self.success_message = Some(format!("Exporting timeline for session: {}", session_id));
-            // TODO: Implement timeline export
+            self.export_path = format!("timeline_{}.json", session_id);
+            self.show_timeline_export_dialog = true;
         } else {
             self.error_message = Some("No session selected for export".to_string());
         }
@@ -397,12 +531,39 @@ impl TimeLoopGui {
         }
 
         self.ai_analyzing = true;
-        self.ai_response = "Analyzing your request...".to_string();
+        self.ai_response = "Thinking...".to_string();
         
-        // TODO: Implement actual AI request
-        // For now, simulate a response
-        self.ai_response = format!("AI Response to: '{}'\n\nThis is a simulated response. In a real implementation, this would call the selected AI model with your prompt and the current session context.", self.ai_prompt);
-        self.ai_analyzing = false;
+        let prompt = self.ai_prompt.clone();
+        let model = self.ai_model.clone();
+        let api_key = self.api_keys.get("openai").cloned().filter(|s| !s.is_empty());
+        let tx = self.ai_sender.clone();
+
+        TOKIO_RUNTIME.spawn(async move {
+            let result = {
+                #[cfg(feature = "ai")]
+                {
+                    timeloop_terminal::ai::send_chat_request(
+                        &model,
+                        "You are a helpful assistant.",
+                        &prompt,
+                        api_key,
+                    ).await
+                }
+                #[cfg(not(feature = "ai"))]
+                {
+                    Err(timeloop_terminal::TimeLoopError::Configuration(format!(
+                        "AI feature not enabled. Cannot send chat request with model '{}'. Please run with --features ai",
+                        model
+                    )))
+                }
+            };
+
+            let msg = match result {
+                Ok(response) => Ok(response),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send(msg);
+        });
     }
 
     fn show_about(&mut self) {
@@ -619,6 +780,56 @@ impl TimeLoopGui {
                 });
             });
         self.show_export_dialog = show_export_dialog;
+    }
+
+    fn show_timeline_export_dialog(&mut self, ctx: &egui::Context) {
+        let mut show_dialog = self.show_timeline_export_dialog;
+        egui::Window::new("Export Timeline")
+            .open(&mut show_dialog)
+            .show(ctx, |ui| {
+                ui.label("Export timeline to JSON file:");
+                ui.text_edit_singleline(&mut self.export_path);
+
+                ui.horizontal(|ui| {
+                    if ui.button("Default Path").clicked() {
+                        if let Some(ref session_id) = self.selected {
+                             self.export_path = format!("timeline_{}.json", session_id);
+                        }
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Export").clicked() {
+                        if let Some(session_id) = &self.selected {
+                            // Ensure we have a session manager
+                            if self.session_manager.is_none() {
+                                 if let Ok(sm) = SessionManager::new() {
+                                     self.session_manager = Some(sm);
+                                 } else {
+                                     self.error_message = Some("Failed to initialize session manager".to_string());
+                                 }
+                            }
+
+                            if let Some(ref sm) = self.session_manager {
+                                match sm.export_timeline_to_json(session_id, &self.export_path) {
+                                    Ok(_) => {
+                                        self.success_message = Some(format!("Timeline exported to {}", self.export_path));
+                                        self.show_timeline_export_dialog = false;
+                                    }
+                                    Err(e) => {
+                                        self.error_message = Some(format!("Failed to export timeline: {}", e));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.show_timeline_export_dialog = false;
+                    }
+                });
+            });
+        self.show_timeline_export_dialog = show_dialog;
     }
 
     fn show_messages(&mut self, ctx: &egui::Context) {

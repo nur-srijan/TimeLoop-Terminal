@@ -407,10 +407,14 @@ impl EventRecorder {
             return None;
         }
 
-        match fs::read(path) {
-            Ok(content) => {
-                let mut hasher = Sha256::new();
-                hasher.update(&content);
+        let file = match fs::File::open(path) {
+            Ok(f) => f,
+            Err(_) => return None,
+        };
+        let mut reader = std::io::BufReader::new(file);
+        let mut hasher = Sha256::new();
+        match std::io::copy(&mut reader, &mut hasher) {
+            Ok(_) => {
                 let result = hasher.finalize();
                 Some(format!("{:x}", result))
             }
