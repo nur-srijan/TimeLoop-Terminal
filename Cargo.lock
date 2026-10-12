@@ -4207,6 +4207,7 @@ dependencies = [
 name = "timeloop-terminal"
 version = "0.2.0"
 dependencies = [
+ "ab_glyph",
  "anyhow",
  "argon2",
  "base64",
