@@ -1,16 +1,16 @@
 use std::path::PathBuf;
 use thiserror::Error;
 
-pub type Result<T> = std::result::Result<T, TimeLoopError>;
+pub type Result<T> = std::result::Result<T, EpochError>;
 
 #[derive(Error, Debug)]
-pub enum TimeLoopError {
+pub enum EpochError {
     #[error(
-        "TimeLoop is not initialized in this directory. Run `timeloop init` or `timeloop run <command>` first."
+        "Epoch is not initialized in this directory. Run `epoch init` or `epoch run <command>` first."
     )]
     NotInitialized,
 
-    #[error("TimeLoop is already initialized at {}", .0.display())]
+    #[error("Epoch is already initialized at {}", .0.display())]
     AlreadyInitialized(PathBuf),
 
     #[error("Invalid reference: {0}")]
@@ -50,14 +50,14 @@ mod tests {
 
     #[test]
     fn not_initialized_message_mentions_init_and_run() {
-        let msg = TimeLoopError::NotInitialized.to_string();
-        assert!(msg.contains("timeloop init"));
-        assert!(msg.contains("timeloop run"));
+        let msg = EpochError::NotInitialized.to_string();
+        assert!(msg.contains("epoch init"));
+        assert!(msg.contains("epoch run"));
     }
 
     #[test]
     fn already_initialized_formats_path() {
-        let err = TimeLoopError::AlreadyInitialized(PathBuf::from("/tmp/repo/.timeloop"));
-        assert!(err.to_string().contains("/tmp/repo/.timeloop"));
+        let err = EpochError::AlreadyInitialized(PathBuf::from("/tmp/repo/.epoch"));
+        assert!(err.to_string().contains("/tmp/repo/.epoch"));
     }
 }

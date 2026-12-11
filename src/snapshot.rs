@@ -10,11 +10,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use similar::TextDiff;
 
-use crate::error::{Result, TimeLoopError};
+use crate::error::{EpochError, Result};
 use crate::model::{DiffSummary, FileChange, FileChangeKind, FileEntry, Snapshot};
 
 const BUILTIN_IGNORES: &[&str] = &[
-    ".timeloop",
+    ".epoch",
     ".git",
     "target",
     "node_modules",
@@ -35,26 +35,26 @@ pub struct FileDiff {
 
 #[derive(Debug, Clone)]
 pub struct SnapshotStore {
-    timeloop_dir: PathBuf,
+    epoch_dir: PathBuf,
     work_root: PathBuf,
     max_file_size_bytes: u64,
 }
 
 impl SnapshotStore {
     pub fn new(
-        timeloop_dir: impl Into<PathBuf>,
+        epoch_dir: impl Into<PathBuf>,
         work_root: impl Into<PathBuf>,
         max_file_size_bytes: u64,
     ) -> Self {
         Self {
-            timeloop_dir: timeloop_dir.into(),
+            epoch_dir: epoch_dir.into(),
             work_root: work_root.into(),
             max_file_size_bytes,
         }
     }
 
-    pub fn timeloop_dir(&self) -> &Path {
-        &self.timeloop_dir
+    pub fn epoch_dir(&self) -> &Path {
+        &self.epoch_dir
     }
 
     pub fn work_root(&self) -> &Path {
@@ -256,7 +256,7 @@ impl SnapshotStore {
                 FileChangeKind::Added | FileChangeKind::Modified
             ) {
                 let entry = target.files.get(&change.path).ok_or_else(|| {
-                    TimeLoopError::Other(format!(
+                    EpochError::Other(format!(
                         "missing target entry for restored path '{}'",
                         change.path
                     ))
@@ -272,7 +272,7 @@ impl SnapshotStore {
                     let bytes = self.read_blob(sha)?;
                     atomic_write_file(&dest, &bytes, entry.mode)?;
                 } else {
-                    return Err(TimeLoopError::Other(format!(
+                    return Err(EpochError::Other(format!(
                         "snapshot entry '{}' has neither sha256 nor symlink_target",
                         change.path
                     )));
@@ -358,11 +358,11 @@ impl SnapshotStore {
     }
 
     fn objects_dir(&self) -> PathBuf {
-        self.timeloop_dir.join("objects")
+        self.epoch_dir.join("objects")
     }
 
     fn snapshots_dir(&self) -> PathBuf {
-        self.timeloop_dir.join("snapshots")
+        self.epoch_dir.join("snapshots")
     }
 
     fn snapshot_path(&self, id: &str) -> PathBuf {
@@ -375,7 +375,7 @@ impl SnapshotStore {
             || sha256.contains('\\')
             || !sha256.bytes().all(|b| b.is_ascii_hexdigit())
         {
-            return Err(TimeLoopError::InvalidRef(format!(
+            return Err(EpochError::InvalidRef(format!(
                 "invalid blob sha256: {sha256}"
             )));
         }
@@ -410,7 +410,7 @@ impl SnapshotStore {
         &self,
         persist_blobs: bool,
     ) -> Result<(BTreeMap<String, FileEntry>, Vec<String>)> {
-        let timeloop_dir = self.timeloop_dir.clone();
+        let epoch_dir = self.epoch_dir.clone();
         let in_git_repo = self.work_root.ancestors().any(|p| p.join(".git").exists());
 
         let mut builder = WalkBuilder::new(&self.work_root);
@@ -420,13 +420,13 @@ impl SnapshotStore {
             .git_global(true)
             .git_exclude(true)
             .require_git(in_git_repo)
-            .add_custom_ignore_filename(".timeloopignore")
+            .add_custom_ignore_filename(".epochignore")
             .follow_links(false)
             .filter_entry(move |entry| {
                 if entry.depth() == 0 {
                     return true;
                 }
-                if entry.path() == timeloop_dir {
+                if entry.path() == epoch_dir {
                     return false;
                 }
                 if let Some(name) = entry.file_name().to_str() {
@@ -444,8 +444,8 @@ impl SnapshotStore {
             let entry = result.map_err(|err| {
                 let msg = err.to_string();
                 match err.into_io_error() {
-                    Some(io_err) => TimeLoopError::Io(io_err),
-                    None => TimeLoopError::Other(msg),
+                    Some(io_err) => EpochError::Io(io_err),
+                    None => EpochError::Other(msg),
                 }
             })?;
 
@@ -460,7 +460,7 @@ impl SnapshotStore {
             let rel_path = entry
                 .path()
                 .strip_prefix(&self.work_root)
-                .map_err(|err| TimeLoopError::Other(err.to_string()))?;
+                .map_err(|err| EpochError::Other(err.to_string()))?;
             let rel = normalize_rel_path(rel_path);
             if rel.is_empty() {
                 continue;
@@ -575,7 +575,7 @@ fn validate_snapshot_id(id: &str) -> Result<()> {
         || id.contains('\\')
         || id.contains('\0')
     {
-        return Err(TimeLoopError::InvalidRef(format!(
+        return Err(EpochError::InvalidRef(format!(
             "invalid snapshot id: '{id}'"
         )));
     }
@@ -620,7 +620,7 @@ fn is_binary_bytes(bytes: &[u8]) -> bool {
 fn next_temp_path(parent: &Path) -> PathBuf {
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    parent.join(format!(".timeloop-tmp-{pid}-{seq}"))
+    parent.join(format!(".epoch-tmp-{pid}-{seq}"))
 }
 
 fn create_unique_temp_file(parent: &Path) -> Result<(PathBuf, File)> {
@@ -633,17 +633,17 @@ fn create_unique_temp_file(parent: &Path) -> Result<(PathBuf, File)> {
         {
             Ok(file) => return Ok((candidate, file)),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(TimeLoopError::Io(err)),
+            Err(err) => return Err(EpochError::Io(err)),
         }
     }
-    Err(TimeLoopError::Other(
+    Err(EpochError::Other(
         "failed to create unique temporary file".to_string(),
     ))
 }
 
 fn atomic_write_file(dest: &Path, bytes: &[u8], mode: Option<u32>) -> Result<()> {
     let parent = dest.parent().ok_or_else(|| {
-        TimeLoopError::Other(format!("path has no parent directory: {}", dest.display()))
+        EpochError::Other(format!("path has no parent directory: {}", dest.display()))
     })?;
     let (tmp_path, mut file) = create_unique_temp_file(parent)?;
 
@@ -670,7 +670,7 @@ fn atomic_write_file(dest: &Path, bytes: &[u8], mode: Option<u32>) -> Result<()>
 
 fn atomic_write_symlink(dest: &Path, link_target: &str) -> Result<()> {
     let parent = dest.parent().ok_or_else(|| {
-        TimeLoopError::Other(format!("path has no parent directory: {}", dest.display()))
+        EpochError::Other(format!("path has no parent directory: {}", dest.display()))
     })?;
 
     let mut tmp_path = None;
@@ -682,7 +682,7 @@ fn atomic_write_symlink(dest: &Path, link_target: &str) -> Result<()> {
         }
     }
     let tmp_path = tmp_path.ok_or_else(|| {
-        TimeLoopError::Other("failed to allocate unique temporary symlink path".to_string())
+        EpochError::Other("failed to allocate unique temporary symlink path".to_string())
     })?;
 
     let res = (|| -> Result<()> {
@@ -702,7 +702,7 @@ fn atomic_write_symlink(dest: &Path, link_target: &str) -> Result<()> {
         #[cfg(not(any(unix, windows)))]
         {
             let _ = link_target;
-            return Err(TimeLoopError::Other(
+            return Err(EpochError::Other(
                 "symlinks are not supported on this platform".to_string(),
             ));
         }
@@ -725,8 +725,8 @@ mod tests {
 
     fn make_store(temp: &TempDir, max_size: u64) -> SnapshotStore {
         let work_root = temp.path().to_path_buf();
-        let timeloop_dir = work_root.join(".timeloop");
-        SnapshotStore::new(timeloop_dir, work_root, max_size)
+        let epoch_dir = work_root.join(".epoch");
+        SnapshotStore::new(epoch_dir, work_root, max_size)
     }
 
     #[test]
@@ -767,13 +767,13 @@ mod tests {
     }
 
     #[test]
-    fn gitignore_timeloopignore_builtin_and_dotfiles() {
+    fn gitignore_epochignore_builtin_and_dotfiles() {
         let temp = TempDir::new().unwrap();
         let root = temp.path();
         let store = make_store(&temp, DEFAULT_MAX_FILE_SIZE_BYTES);
 
         fs::write(root.join(".gitignore"), "*.log\nignored_dir/\n").unwrap();
-        fs::write(root.join(".timeloopignore"), "secret.txt\n").unwrap();
+        fs::write(root.join(".epochignore"), "secret.txt\n").unwrap();
         fs::write(root.join(".editorconfig"), "root = true\n").unwrap();
         fs::create_dir_all(root.join(".github/workflows")).unwrap();
         fs::write(root.join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
@@ -786,7 +786,7 @@ mod tests {
 
         // Built-in ignored dirs & files
         for dir in [
-            ".timeloop",
+            ".epoch",
             ".git",
             "target",
             "node_modules",
@@ -806,14 +806,14 @@ mod tests {
         assert!(snap.files.contains_key(".editorconfig"));
         assert!(snap.files.contains_key(".github/workflows/ci.yml"));
         assert!(snap.files.contains_key(".gitignore"));
-        assert!(snap.files.contains_key(".timeloopignore"));
+        assert!(snap.files.contains_key(".epochignore"));
 
         assert!(!snap.files.contains_key("app.log"));
         assert!(!snap.files.contains_key("secret.txt"));
         assert!(!snap.files.contains_key("ignored_dir/file.txt"));
         assert!(!snap.files.contains_key(".DS_Store"));
         for dir in [
-            ".timeloop",
+            ".epoch",
             ".git",
             "target",
             "node_modules",
@@ -911,7 +911,7 @@ mod tests {
 
         let live = store.scan_workspace().unwrap();
         assert_eq!(live.id, "live");
-        assert!(!store.timeloop_dir().join("snapshots/live.json").exists());
+        assert!(!store.epoch_dir().join("snapshots/live.json").exists());
 
         let summary = store.diff_snapshots(&snap1, &live).unwrap();
         assert_eq!(summary.added, 1);
@@ -1049,7 +1049,7 @@ mod tests {
         assert_eq!(live.id, "live");
         assert!(live.files.contains_key("tracked.txt"));
         assert!(!live.files.contains_key("local_only.txt"));
-        assert!(!store.timeloop_dir().exists());
+        assert!(!store.epoch_dir().exists());
     }
 
     #[test]

@@ -1,17 +1,17 @@
 [package]
-name = "timeloop-terminal"
+name = "epoch-cli"
 version = "0.3.0"
 edition = "2021"
-authors = ["TimeLoop Terminal Team"]
-description = "A CLI that lets you rewind, replay, and branch your coding sessions"
+authors = ["Epoch Contributors"]
+description = "Command-scoped workspace time-travel, instant undo, and ephemeral branching"
 license = "MIT"
 
 [lib]
-name = "timeloop_terminal"
+name = "epoch_cli"
 path = "src/lib.rs"
 
 [[bin]]
-name = "timeloop"
+name = "epoch"
 path = "src/main.rs"
 
 [dependencies]

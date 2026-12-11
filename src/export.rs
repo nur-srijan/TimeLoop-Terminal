@@ -1,5 +1,5 @@
 use crate::model::{DiffSummary, FileChange, FileChangeKind, Step, StepKind};
-use crate::TimeLoopError;
+use crate::EpochError;
 use chrono::{SecondsFormat, Utc};
 use std::fmt::{self, Write as _};
 use std::str::FromStr;
@@ -24,14 +24,14 @@ impl fmt::Display for ExportFormat {
 }
 
 impl FromStr for ExportFormat {
-    type Err = TimeLoopError;
+    type Err = EpochError;
 
     fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
             "md" | "markdown" => Ok(ExportFormat::Markdown),
             "sh" | "bash" => Ok(ExportFormat::Bash),
             "json" => Ok(ExportFormat::Json),
-            _ => Err(TimeLoopError::Other(format!(
+            _ => Err(EpochError::Other(format!(
                 "Unsupported export format '{s}'. Expected one of: markdown (md), bash (sh), json"
             ))),
         }
@@ -86,7 +86,7 @@ fn export_bash(steps: &[Step], opts: &ExportOptions) -> String {
     let mut out = String::new();
     out.push_str("#!/usr/bin/env bash\n");
     out.push_str("set -euo pipefail\n\n");
-    let _ = writeln!(out, "# TimeLoop Runbook — branch: {}", opts.branch);
+    let _ = writeln!(out, "# Epoch Runbook — branch: {}", opts.branch);
     let _ = writeln!(out, "# Exported: {exported_at}");
     let _ = writeln!(out, "# Steps: {}", filtered.len());
     if opts.only_ok {
@@ -122,7 +122,7 @@ fn export_markdown(steps: &[Step], opts: &ExportOptions) -> String {
     let exported_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
 
     let mut out = String::new();
-    let _ = writeln!(out, "# TimeLoop Runbook — branch `{}`\n", opts.branch);
+    let _ = writeln!(out, "# Epoch Runbook — branch `{}`\n", opts.branch);
     let filter_note = if opts.only_ok {
         " | Filter: `exit_code == 0` runs only"
     } else {
@@ -306,7 +306,7 @@ mod tests {
                 post_snapshot: "snap-init".to_string(),
                 diff: DiffSummary::default(),
                 tag: None,
-                note: Some("Initialized TimeLoop".to_string()),
+                note: Some("Initialized Epoch".to_string()),
             },
             Step {
                 id: 1,
@@ -439,7 +439,7 @@ mod tests {
 
         let md = export_steps(&steps, &opts).unwrap();
 
-        assert!(md.starts_with("# TimeLoop Runbook — branch `feature/export`\n"));
+        assert!(md.starts_with("# Epoch Runbook — branch `feature/export`\n"));
         assert!(md.contains("Steps: 4"));
         assert!(md.contains("## Step #0 — init"));
         assert!(md.contains("## Step #1 — `cargo test` `[tag: green-build]`"));
@@ -447,7 +447,7 @@ mod tests {
         assert!(md.contains("## Step #3 — checkpoint `[tag: cleanup]`"));
         assert!(md.contains("- **Working Dir:** `/workspace`"));
         assert!(md.contains("- **Exit Code:** `0` | **Duration:** `245ms`"));
-        assert!(md.contains("- **Note:** Initialized TimeLoop"));
+        assert!(md.contains("- **Note:** Initialized Epoch"));
         assert!(md.contains("- **Diff:** `+1 ~1 -0`"));
         assert!(md.contains("`+` `src/export.rs` (added, 420B)"));
         assert!(md.contains("`~` `src/lib.rs` (modified, 100B -> 120B)"));
@@ -506,7 +506,7 @@ mod tests {
         };
         let bash_all = export_steps(&steps, &all_opts).unwrap();
         assert!(bash_all.starts_with("#!/usr/bin/env bash\nset -euo pipefail\n"));
-        assert!(bash_all.contains("# TimeLoop Runbook — branch: main"));
+        assert!(bash_all.contains("# Epoch Runbook — branch: main"));
         assert!(bash_all.contains("# Steps: 2"));
         assert!(bash_all.contains("# Step #1 (exit 0, 245ms)\n# tag: green-build\ncargo test\n"));
         assert!(bash_all.contains("# Step #2 (exit 101, 180ms)\ncargo clippy -- -D warnings\n"));

@@ -1,4 +1,4 @@
-use crate::error::TimeLoopError;
+use crate::error::EpochError;
 use crate::redact::Redactor;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -102,7 +102,7 @@ where
 
 pub fn run_command(opts: &RunOptions) -> crate::Result<RunResult> {
     if opts.command.is_empty() {
-        return Err(TimeLoopError::CommandFailed(
+        return Err(EpochError::CommandFailed(
             "No command specified".to_string(),
         ));
     }
@@ -137,27 +137,27 @@ pub fn run_command(opts: &RunOptions) -> crate::Result<RunResult> {
 
     let start = Instant::now();
     let mut child = cmd.spawn().map_err(|e| {
-        TimeLoopError::CommandFailed(format!("Failed to execute `{display_command}`: {e}"))
+        EpochError::CommandFailed(format!("Failed to execute `{display_command}`: {e}"))
     })?;
 
     let child_stdout = child
         .stdout
         .take()
-        .ok_or_else(|| TimeLoopError::CommandFailed("Failed to capture stdout".to_string()))?;
+        .ok_or_else(|| EpochError::CommandFailed("Failed to capture stdout".to_string()))?;
     let child_stderr = child
         .stderr
         .take()
-        .ok_or_else(|| TimeLoopError::CommandFailed("Failed to capture stderr".to_string()))?;
+        .ok_or_else(|| EpochError::CommandFailed("Failed to capture stderr".to_string()))?;
 
     let stdout_handle = spawn_stream_reader(child_stdout, opts.max_output_bytes, std::io::stdout);
     let stderr_handle = spawn_stream_reader(child_stderr, opts.max_output_bytes, std::io::stderr);
 
     let (raw_stdout, stdout_truncated) = stdout_handle
         .join()
-        .map_err(|_| TimeLoopError::CommandFailed("stdout reader thread panicked".to_string()))?;
+        .map_err(|_| EpochError::CommandFailed("stdout reader thread panicked".to_string()))?;
     let (raw_stderr, stderr_truncated) = stderr_handle
         .join()
-        .map_err(|_| TimeLoopError::CommandFailed("stderr reader thread panicked".to_string()))?;
+        .map_err(|_| EpochError::CommandFailed("stderr reader thread panicked".to_string()))?;
 
     let status = child.wait()?;
     let duration_ms = start.elapsed().as_millis() as u64;
@@ -203,7 +203,7 @@ mod tests {
             redact: true,
         };
         let err = run_command(&opts).unwrap_err();
-        assert!(matches!(err, TimeLoopError::CommandFailed(_)));
+        assert!(matches!(err, EpochError::CommandFailed(_)));
     }
 
     #[test]

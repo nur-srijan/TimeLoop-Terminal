@@ -7,5 +7,5 @@ pub mod snapshot;
 pub mod store;
 pub mod tui;
 
-pub use error::{Result, TimeLoopError};
-pub use store::TimeLoopStore;
+pub use error::{EpochError, Result};
+pub use store::EpochStore;
