@@ -5,13 +5,15 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
 jobs:
   build-artifacts:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        target: ["aarch64"]
 
     steps:
       - uses: actions/checkout@v4
@@ -31,10 +33,21 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Build release
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package release binary (Unix)
+        if: runner.os != 'Windows'
         run: |
-          cargo install cargo-bundle
-          cargo bundle --release --features gui || true
+          mkdir -p artifacts
+          tar -czf "artifacts/timeloop-${{ matrix.os }}.tar.gz" -C target/release timeloop
+
+      - name: Package release binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          Compress-Archive -Path target/release/timeloop.exe -DestinationPath "artifacts/timeloop-${{ matrix.os }}.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -48,33 +61,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Create GitHub Release
-        id: create_release
-        uses: softprops/action-gh-release@v1
-        with:
-          tag_name: ${{ github.ref }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-artifacts
+          merge-multiple: true
 
-      - name: Upload release assets (per-file)
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: release-artifacts/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          UPLOAD_URL: ${{ steps.create_release.outputs.upload_url }}
-        run: |
-          set -e
-          cd release-artifacts || exit 0
-          for f in $(ls -1); do
-            echo "Uploading $f..."
-            # upload_url is a template like: https://uploads.github.com/..../assets{?name,label}
-            # We need to strip the template and append ?name=
-            UPLOAD=${UPLOAD_URL%\{*}
-            curl -sS -X POST \
-              -H "Authorization: token ${GITHUB_TOKEN}" \
-              -H "Content-Type: application/octet-stream" \
-              --data-binary @"$f" "${UPLOAD}?name=$(basename $f)" || true
-          done

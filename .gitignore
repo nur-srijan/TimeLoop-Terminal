@@ -27,7 +27,6 @@ pids
 *.pid
 *.seed
 *.pid.lock
-test**
 
 # Coverage directory used by tools like istanbul
 coverage/
@@ -54,6 +53,7 @@ node_modules/
 .env
 
 # TimeLoop Terminal specific
+.timeloop/
 timeloop-data/
 *.db
-*.db-* 
+*.db-*
