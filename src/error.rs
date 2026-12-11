@@ -1,54 +1,63 @@
+use std::path::PathBuf;
 use thiserror::Error;
+
+pub type Result<T> = std::result::Result<T, TimeLoopError>;
 
 #[derive(Error, Debug)]
 pub enum TimeLoopError {
-    #[error("Terminal error: {0}")]
-    Terminal(#[from] std::io::Error),
+    #[error(
+        "TimeLoop is not initialized in this directory. Run `timeloop init` or `timeloop run <command>` first."
+    )]
+    NotInitialized,
 
-    #[error("Storage error: {0}")]
-    Storage(String),
+    #[error("TimeLoop is already initialized at {}", .0.display())]
+    AlreadyInitialized(PathBuf),
 
-    #[error("Session not found: {0}")]
-    SessionNotFound(String),
+    #[error("Invalid reference: {0}")]
+    InvalidRef(String),
 
-    #[error("Invalid session ID: {0}")]
-    InvalidSessionId(String),
+    #[error("Branch not found: {0}")]
+    BranchNotFound(String),
 
-    #[error("File system error: {0}")]
-    FileSystem(String),
+    #[error("Branch already exists: {0}")]
+    BranchAlreadyExists(String),
 
-    #[error("Serialization error: {0}")]
-    Serialization(#[from] serde_json::Error),
-    #[error("CBOR serialization error: {0}")]
-    SerializationCbor(#[from] serde_cbor::Error),
+    #[error("Cannot delete active branch '{0}'")]
+    CannotDeleteActiveBranch(String),
 
-    #[error("Event recording error: {0}")]
-    EventRecording(String),
+    #[error("Nothing to undo")]
+    NothingToUndo,
 
-    #[error("Replay error: {0}")]
-    Replay(String),
+    #[error("Dirty workspace: {0}")]
+    DirtyWorkspace(String),
 
-    #[error("Branch error: {0}")]
-    Branch(String),
+    #[error("Command failed: {0}")]
+    CommandFailed(String),
 
-    #[error("File watcher error: {0}")]
-    FileWatcher(#[from] notify::Error),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
 
-    #[error("Command execution error: {0}")]
-    CommandExecution(String),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
 
-    #[error("Configuration error: {0}")]
-    Configuration(String),
-    
-    #[error("GPU rendering error: {0}")]
-    GpuError(String),
-    
-    #[error("Unknown error: {0}")]
-    Unknown(String),
+    #[error("{0}")]
+    Other(String),
 }
 
-impl From<anyhow::Error> for TimeLoopError {
-    fn from(err: anyhow::Error) -> Self {
-        TimeLoopError::Unknown(err.to_string())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn not_initialized_message_mentions_init_and_run() {
+        let msg = TimeLoopError::NotInitialized.to_string();
+        assert!(msg.contains("timeloop init"));
+        assert!(msg.contains("timeloop run"));
+    }
+
+    #[test]
+    fn already_initialized_formats_path() {
+        let err = TimeLoopError::AlreadyInitialized(PathBuf::from("/tmp/repo/.timeloop"));
+        assert!(err.to_string().contains("/tmp/repo/.timeloop"));
     }
 }
