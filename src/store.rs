@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use chrono::Utc;
 
-use crate::error::{Result, TimeLoopError};
+use crate::error::{EpochError, Result};
 use crate::model::{DiffSummary, RepoConfig, RepoState, Step, StepKind};
 use crate::runner::{run_command as exec_command, RunOptions};
 use crate::snapshot::{FileDiff, SnapshotStore};
@@ -54,37 +54,37 @@ pub struct GcOutcome {
 }
 
 #[derive(Debug, Clone)]
-pub struct TimeLoopStore {
+pub struct EpochStore {
     work_root: PathBuf,
-    timeloop_dir: PathBuf,
+    epoch_dir: PathBuf,
 }
 
-impl TimeLoopStore {
+impl EpochStore {
     pub fn init(work_root: impl AsRef<Path>) -> Result<(Self, Step)> {
         let root_ref = work_root.as_ref();
         if !root_ref.exists() {
             fs::create_dir_all(root_ref)?;
         }
         let work_root = fs::canonicalize(root_ref)?;
-        let timeloop_dir = work_root.join(".timeloop");
-        let state_path = timeloop_dir.join("state.json");
+        let epoch_dir = work_root.join(".epoch");
+        let state_path = epoch_dir.join("state.json");
 
         if state_path.exists() {
-            return Err(TimeLoopError::AlreadyInitialized(timeloop_dir));
+            return Err(EpochError::AlreadyInitialized(epoch_dir));
         }
 
-        fs::create_dir_all(timeloop_dir.join("objects"))?;
-        fs::create_dir_all(timeloop_dir.join("snapshots"))?;
-        fs::create_dir_all(timeloop_dir.join("steps"))?;
+        fs::create_dir_all(epoch_dir.join("objects"))?;
+        fs::create_dir_all(epoch_dir.join("snapshots"))?;
+        fs::create_dir_all(epoch_dir.join("steps"))?;
 
         let store = Self {
             work_root: work_root.clone(),
-            timeloop_dir: timeloop_dir.clone(),
+            epoch_dir: epoch_dir.clone(),
         };
 
         let start = Instant::now();
         let snap_store = SnapshotStore::new(
-            &timeloop_dir,
+            &epoch_dir,
             &work_root,
             RepoConfig::default().max_file_size_bytes,
         );
@@ -109,7 +109,7 @@ impl TimeLoopStore {
             post_snapshot: init_snap_id,
             diff: DiffSummary::default(),
             tag: None,
-            note: Some("Initialized TimeLoop".to_string()),
+            note: Some("Initialized Epoch".to_string()),
         };
 
         let mut state = RepoState::new();
@@ -132,22 +132,22 @@ impl TimeLoopStore {
         let search_start = fs::canonicalize(&abs).unwrap_or(abs);
 
         for dir in search_start.ancestors() {
-            let timeloop_dir = dir.join(".timeloop");
-            if timeloop_dir.join("state.json").is_file() {
+            let epoch_dir = dir.join(".epoch");
+            if epoch_dir.join("state.json").is_file() {
                 return Ok(Self {
                     work_root: dir.to_path_buf(),
-                    timeloop_dir,
+                    epoch_dir,
                 });
             }
         }
 
-        Err(TimeLoopError::NotInitialized)
+        Err(EpochError::NotInitialized)
     }
 
     pub fn open_or_init(start_dir: impl AsRef<Path>) -> Result<(Self, bool)> {
         match Self::open(&start_dir) {
             Ok(store) => Ok((store, false)),
-            Err(TimeLoopError::NotInitialized) => {
+            Err(EpochError::NotInitialized) => {
                 let (store, _) = Self::init(&start_dir)?;
                 Ok((store, true))
             }
@@ -159,14 +159,14 @@ impl TimeLoopStore {
         &self.work_root
     }
 
-    pub fn timeloop_dir(&self) -> &Path {
-        &self.timeloop_dir
+    pub fn epoch_dir(&self) -> &Path {
+        &self.epoch_dir
     }
 
     pub fn state(&self) -> Result<RepoState> {
         let state_path = self.state_path();
         if !state_path.exists() {
-            return Err(TimeLoopError::NotInitialized);
+            return Err(EpochError::NotInitialized);
         }
         let bytes = fs::read(&state_path)?;
         let state = serde_json::from_slice(&bytes)?;
@@ -183,9 +183,9 @@ impl TimeLoopStore {
         match fs::read(&path) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                Err(TimeLoopError::InvalidRef(format!("step #{id} not found")))
+                Err(EpochError::InvalidRef(format!("step #{id} not found")))
             }
-            Err(err) => Err(TimeLoopError::Io(err)),
+            Err(err) => Err(EpochError::Io(err)),
         }
     }
 
@@ -218,7 +218,7 @@ impl TimeLoopStore {
     pub fn resolve_ref(&self, reference: &str) -> Result<u64> {
         let trimmed = reference.trim();
         if trimmed.is_empty() {
-            return Err(TimeLoopError::InvalidRef(reference.to_string()));
+            return Err(EpochError::InvalidRef(reference.to_string()));
         }
 
         let state = self.state()?;
@@ -226,27 +226,27 @@ impl TimeLoopStore {
 
         if trimmed == "HEAD" {
             return active_head.ok_or_else(|| {
-                TimeLoopError::InvalidRef("HEAD does not point to any step".to_string())
+                EpochError::InvalidRef("HEAD does not point to any step".to_string())
             });
         }
 
         if let Some(rest) = trimmed.strip_prefix("HEAD~") {
             let steps_back: usize = rest
                 .parse()
-                .map_err(|_| TimeLoopError::InvalidRef(reference.to_string()))?;
+                .map_err(|_| EpochError::InvalidRef(reference.to_string()))?;
             let head_id = active_head.ok_or_else(|| {
-                TimeLoopError::InvalidRef("HEAD does not point to any step".to_string())
+                EpochError::InvalidRef("HEAD does not point to any step".to_string())
             })?;
             return self.walk_parents(head_id, steps_back, reference);
         }
 
         if let Some(rest) = trimmed.strip_prefix("HEAD^") {
             if !rest.is_empty() && !rest.chars().all(|c| c == '^') {
-                return Err(TimeLoopError::InvalidRef(reference.to_string()));
+                return Err(EpochError::InvalidRef(reference.to_string()));
             }
             let steps_back = 1 + rest.len();
             let head_id = active_head.ok_or_else(|| {
-                TimeLoopError::InvalidRef("HEAD does not point to any step".to_string())
+                EpochError::InvalidRef("HEAD does not point to any step".to_string())
             })?;
             return self.walk_parents(head_id, steps_back, reference);
         }
@@ -254,11 +254,11 @@ impl TimeLoopStore {
         if let Some(id_str) = trimmed.strip_prefix('#') {
             let id: u64 = id_str
                 .parse()
-                .map_err(|_| TimeLoopError::InvalidRef(reference.to_string()))?;
+                .map_err(|_| EpochError::InvalidRef(reference.to_string()))?;
             if self.step_path(id).is_file() {
                 return Ok(id);
             }
-            return Err(TimeLoopError::InvalidRef(reference.to_string()));
+            return Err(EpochError::InvalidRef(reference.to_string()));
         }
 
         if let Ok(id) = trimmed.parse::<u64>() {
@@ -268,9 +268,8 @@ impl TimeLoopStore {
         }
 
         if let Some(branch_head) = state.branches.get(trimmed) {
-            return branch_head.ok_or_else(|| {
-                TimeLoopError::InvalidRef(format!("branch '{trimmed}' has no steps"))
-            });
+            return branch_head
+                .ok_or_else(|| EpochError::InvalidRef(format!("branch '{trimmed}' has no steps")));
         }
 
         let all_steps = self.load_all_steps()?;
@@ -280,7 +279,7 @@ impl TimeLoopStore {
             }
         }
 
-        Err(TimeLoopError::InvalidRef(reference.to_string()))
+        Err(EpochError::InvalidRef(reference.to_string()))
     }
 
     pub fn run_command(
@@ -292,7 +291,7 @@ impl TimeLoopStore {
         no_redact: bool,
     ) -> Result<Step> {
         if command.is_empty() {
-            return Err(TimeLoopError::CommandFailed(
+            return Err(EpochError::CommandFailed(
                 "No command specified".to_string(),
             ));
         }
@@ -432,7 +431,7 @@ impl TimeLoopStore {
         let state = self.state()?;
         let branch_name = branch.unwrap_or(&state.active_branch);
         let Some(&head_opt) = state.branches.get(branch_name) else {
-            return Err(TimeLoopError::BranchNotFound(branch_name.to_string()));
+            return Err(EpochError::BranchNotFound(branch_name.to_string()));
         };
 
         let mut history = Vec::new();
@@ -441,7 +440,7 @@ impl TimeLoopStore {
 
         while let Some(id) = cursor {
             if !seen.insert(id) {
-                return Err(TimeLoopError::Other(format!(
+                return Err(EpochError::Other(format!(
                     "cycle detected in branch '{branch_name}' at step #{id}"
                 )));
             }
@@ -525,11 +524,11 @@ impl TimeLoopStore {
     pub fn undo(&mut self, dry_run: bool, force: bool) -> Result<UndoOutcome> {
         let state = self.state()?;
         let Some(head_id) = state.branches.get(&state.active_branch).copied().flatten() else {
-            return Err(TimeLoopError::NothingToUndo);
+            return Err(EpochError::NothingToUndo);
         };
         let head_step = self.load_step(head_id)?;
         let Some(parent_id) = head_step.parent_id else {
-            return Err(TimeLoopError::NothingToUndo);
+            return Err(EpochError::NothingToUndo);
         };
 
         let snap_store = self.snapshot_store(&state);
@@ -643,7 +642,7 @@ impl TimeLoopStore {
 
         let mut state = self.state()?;
         if state.branches.contains_key(name) {
-            return Err(TimeLoopError::BranchAlreadyExists(name.to_string()));
+            return Err(EpochError::BranchAlreadyExists(name.to_string()));
         }
 
         let current_head = state.branches.get(&state.active_branch).copied().flatten();
@@ -683,10 +682,10 @@ impl TimeLoopStore {
     pub fn delete_branch(&mut self, name: &str) -> Result<()> {
         let mut state = self.state()?;
         if state.active_branch == name {
-            return Err(TimeLoopError::CannotDeleteActiveBranch(name.to_string()));
+            return Err(EpochError::CannotDeleteActiveBranch(name.to_string()));
         }
         if state.branches.remove(name).is_none() {
-            return Err(TimeLoopError::BranchNotFound(name.to_string()));
+            return Err(EpochError::BranchNotFound(name.to_string()));
         }
         self.save_state(&state)?;
         Ok(())
@@ -700,10 +699,10 @@ impl TimeLoopStore {
     ) -> Result<RewindOutcome> {
         let state = self.state()?;
         let Some(&target_head_opt) = state.branches.get(branch_name) else {
-            return Err(TimeLoopError::BranchNotFound(branch_name.to_string()));
+            return Err(EpochError::BranchNotFound(branch_name.to_string()));
         };
         let target_step_id = target_head_opt.ok_or_else(|| {
-            TimeLoopError::InvalidRef(format!("branch '{branch_name}' has no steps"))
+            EpochError::InvalidRef(format!("branch '{branch_name}' has no steps"))
         })?;
         let target_step = self.load_step(target_step_id)?;
         let target_snapshot_id = target_step.post_snapshot.clone();
@@ -776,11 +775,11 @@ impl TimeLoopStore {
     }
 
     fn state_path(&self) -> PathBuf {
-        self.timeloop_dir.join("state.json")
+        self.epoch_dir.join("state.json")
     }
 
     fn steps_dir(&self) -> PathBuf {
-        self.timeloop_dir.join("steps")
+        self.epoch_dir.join("steps")
     }
 
     fn step_path(&self, id: u64) -> PathBuf {
@@ -795,7 +794,7 @@ impl TimeLoopStore {
 
     fn snapshot_store(&self, state: &RepoState) -> SnapshotStore {
         SnapshotStore::new(
-            &self.timeloop_dir,
+            &self.epoch_dir,
             &self.work_root,
             state.config.max_file_size_bytes,
         )
@@ -818,7 +817,7 @@ impl TimeLoopStore {
             let step = self.load_step(current_id)?;
             current_id = step
                 .parent_id
-                .ok_or_else(|| TimeLoopError::InvalidRef(reference.to_string()))?;
+                .ok_or_else(|| EpochError::InvalidRef(reference.to_string()))?;
         }
         Ok(current_id)
     }
@@ -835,7 +834,7 @@ fn validate_branch_name(name: &str) -> Result<()> {
         || name.contains("..")
         || name.chars().any(char::is_whitespace)
     {
-        return Err(TimeLoopError::InvalidRef(format!(
+        return Err(EpochError::InvalidRef(format!(
             "invalid branch name: '{name}'"
         )));
     }
@@ -861,7 +860,7 @@ fn step_matches_grep(step: &Step, needle_lower: &str) -> bool {
 fn next_temp_path(parent: &Path) -> PathBuf {
     let seq = STORE_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    parent.join(format!(".timeloop-tmp-{pid}-{seq}"))
+    parent.join(format!(".epoch-tmp-{pid}-{seq}"))
 }
 
 fn create_unique_temp_file(parent: &Path) -> Result<(PathBuf, File)> {
@@ -874,17 +873,17 @@ fn create_unique_temp_file(parent: &Path) -> Result<(PathBuf, File)> {
         {
             Ok(file) => return Ok((candidate, file)),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(TimeLoopError::Io(err)),
+            Err(err) => return Err(EpochError::Io(err)),
         }
     }
-    Err(TimeLoopError::Other(
+    Err(EpochError::Other(
         "failed to create unique temporary file".to_string(),
     ))
 }
 
 fn atomic_write_file(dest: &Path, bytes: &[u8]) -> Result<()> {
     let parent = dest.parent().ok_or_else(|| {
-        TimeLoopError::Other(format!("path has no parent directory: {}", dest.display()))
+        EpochError::Other(format!("path has no parent directory: {}", dest.display()))
     })?;
     let (tmp_path, mut file) = create_unique_temp_file(parent)?;
 
@@ -908,10 +907,10 @@ mod tests {
     use crate::model::FileChangeKind;
     use tempfile::TempDir;
 
-    fn init_workspace() -> (TempDir, TimeLoopStore) {
+    fn init_workspace() -> (TempDir, EpochStore) {
         let temp = TempDir::new().expect("tempdir");
         fs::write(temp.path().join("app.txt"), "v0\n").expect("write initial file");
-        let (store, step0) = TimeLoopStore::init(temp.path()).expect("init");
+        let (store, step0) = EpochStore::init(temp.path()).expect("init");
         assert_eq!(step0.id, 0);
         assert_eq!(step0.kind, StepKind::Init);
         assert_eq!(step0.parent_id, None);
@@ -928,25 +927,25 @@ mod tests {
         fs::create_dir_all(&nested).expect("mkdir nested");
 
         assert!(matches!(
-            TimeLoopStore::open(&nested),
-            Err(TimeLoopError::NotInitialized)
+            EpochStore::open(&nested),
+            Err(EpochError::NotInitialized)
         ));
 
-        let (store, created) = TimeLoopStore::open_or_init(temp.path()).expect("open_or_init");
+        let (store, created) = EpochStore::open_or_init(temp.path()).expect("open_or_init");
         assert!(created);
         assert_eq!(
             store.work_root(),
             fs::canonicalize(temp.path()).expect("canonical")
         );
 
-        let err = TimeLoopStore::init(temp.path()).unwrap_err();
-        assert!(matches!(err, TimeLoopError::AlreadyInitialized(_)));
+        let err = EpochStore::init(temp.path()).unwrap_err();
+        assert!(matches!(err, EpochError::AlreadyInitialized(_)));
 
-        let opened = TimeLoopStore::open(&nested).expect("open from nested");
+        let opened = EpochStore::open(&nested).expect("open from nested");
         assert_eq!(opened.work_root(), store.work_root());
 
         let (reopened, created_again) =
-            TimeLoopStore::open_or_init(&nested).expect("open_or_init existing");
+            EpochStore::open_or_init(&nested).expect("open_or_init existing");
         assert!(!created_again);
         assert_eq!(reopened.work_root(), store.work_root());
 
@@ -1038,7 +1037,7 @@ mod tests {
         assert_eq!(store.resolve_ref("HEAD~3").unwrap(), 0);
         assert!(matches!(
             store.resolve_ref("HEAD~4"),
-            Err(TimeLoopError::InvalidRef(_))
+            Err(EpochError::InvalidRef(_))
         ));
 
         assert_eq!(store.resolve_ref("#1").unwrap(), 1);
@@ -1050,11 +1049,11 @@ mod tests {
 
         assert!(matches!(
             store.resolve_ref("does-not-exist"),
-            Err(TimeLoopError::InvalidRef(_))
+            Err(EpochError::InvalidRef(_))
         ));
         assert!(matches!(
             store.resolve_ref("#999"),
-            Err(TimeLoopError::InvalidRef(_))
+            Err(EpochError::InvalidRef(_))
         ));
     }
 
@@ -1065,7 +1064,7 @@ mod tests {
         // Nothing to undo at step #0.
         assert!(matches!(
             store.undo(false, false),
-            Err(TimeLoopError::NothingToUndo)
+            Err(EpochError::NothingToUndo)
         ));
 
         store
@@ -1236,15 +1235,15 @@ mod tests {
         // Branch validation and deletion rules.
         assert!(matches!(
             store.create_branch("bad/name", None, false),
-            Err(TimeLoopError::InvalidRef(_))
+            Err(EpochError::InvalidRef(_))
         ));
         assert!(matches!(
             store.create_branch("-bad", None, false),
-            Err(TimeLoopError::InvalidRef(_))
+            Err(EpochError::InvalidRef(_))
         ));
         assert!(matches!(
             store.delete_branch("experiment"),
-            Err(TimeLoopError::CannotDeleteActiveBranch(_))
+            Err(EpochError::CannotDeleteActiveBranch(_))
         ));
         store.delete_branch("main").expect("delete inactive branch");
 
@@ -1294,16 +1293,16 @@ mod tests {
         assert_eq!(by_path.len(), 1);
         assert_eq!(by_path[0].id, 1);
 
-        // Write an unreferenced blob into .timeloop/objects/deadbeef...
+        // Write an unreferenced blob into .epoch/objects/deadbeef...
         let snap_store = SnapshotStore::new(
-            store.timeloop_dir(),
+            store.epoch_dir(),
             store.work_root(),
             crate::model::DEFAULT_MAX_FILE_SIZE_BYTES,
         );
         let orphan_snap = snap_store.capture("orphan-unreferenced").unwrap();
         let _ = orphan_snap;
         // Manually create an unreferenced blob file.
-        let orphan_dir = store.timeloop_dir().join("objects").join("aa");
+        let orphan_dir = store.epoch_dir().join("objects").join("aa");
         fs::create_dir_all(&orphan_dir).unwrap();
         let orphan_blob =
             orphan_dir.join("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");

@@ -13,10 +13,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap};
 use ratatui::{Frame, Terminal};
 
-use crate::error::{Result, TimeLoopError};
+use crate::error::{EpochError, Result};
 use crate::model::{Step, StepKind};
 use crate::snapshot::FileDiff;
-use crate::store::TimeLoopStore;
+use crate::store::EpochStore;
 
 struct TerminalGuard {
     terminal: Option<Terminal<CrosstermBackend<Stdout>>>,
@@ -36,7 +36,7 @@ impl TerminalGuard {
     fn terminal_mut(&mut self) -> Result<&mut Terminal<CrosstermBackend<Stdout>>> {
         self.terminal
             .as_mut()
-            .ok_or_else(|| TimeLoopError::Other("terminal not initialized".to_string()))
+            .ok_or_else(|| EpochError::Other("terminal not initialized".to_string()))
     }
 }
 
@@ -88,7 +88,7 @@ pub struct TuiApp {
 }
 
 impl TuiApp {
-    pub fn new(store: &TimeLoopStore) -> Result<Self> {
+    pub fn new(store: &EpochStore) -> Result<Self> {
         let mut app = Self {
             active_branch: String::new(),
             head_step: None,
@@ -112,7 +112,7 @@ impl TuiApp {
         Ok(app)
     }
 
-    pub fn reload(&mut self, store: &TimeLoopStore) -> Result<()> {
+    pub fn reload(&mut self, store: &EpochStore) -> Result<()> {
         let state = store.state()?;
         self.active_branch = state.active_branch.clone();
         self.head_step = state.branches.get(&state.active_branch).copied().flatten();
@@ -121,7 +121,7 @@ impl TuiApp {
         Ok(())
     }
 
-    pub fn reload_steps(&mut self, store: &TimeLoopStore) -> Result<()> {
+    pub fn reload_steps(&mut self, store: &EpochStore) -> Result<()> {
         let prev_selected_id = self.selected_step().map(|s| s.id);
         let grep = if self.search_query.is_empty() {
             None
@@ -155,7 +155,7 @@ impl TuiApp {
         self.steps.get(self.selected_index)
     }
 
-    pub fn select_next(&mut self, store: &TimeLoopStore) {
+    pub fn select_next(&mut self, store: &EpochStore) {
         if self.selected_index + 1 < self.steps.len() {
             self.selected_index += 1;
             self.detail_scroll = 0;
@@ -163,7 +163,7 @@ impl TuiApp {
         }
     }
 
-    pub fn select_prev(&mut self, store: &TimeLoopStore) {
+    pub fn select_prev(&mut self, store: &EpochStore) {
         if self.selected_index > 0 {
             self.selected_index -= 1;
             self.detail_scroll = 0;
@@ -171,7 +171,7 @@ impl TuiApp {
         }
     }
 
-    pub fn set_tab(&mut self, tab: DetailTab, store: &TimeLoopStore) {
+    pub fn set_tab(&mut self, tab: DetailTab, store: &EpochStore) {
         if self.active_tab != tab {
             self.active_tab = tab;
             self.detail_scroll = 0;
@@ -179,7 +179,7 @@ impl TuiApp {
         }
     }
 
-    pub fn toggle_tab(&mut self, store: &TimeLoopStore) {
+    pub fn toggle_tab(&mut self, store: &EpochStore) {
         let next = match self.active_tab {
             DetailTab::Output => DetailTab::Diff,
             DetailTab::Diff => DetailTab::Output,
@@ -213,7 +213,7 @@ impl TuiApp {
         (self.detail_viewport_height / 2).max(5)
     }
 
-    pub fn ensure_diff_loaded(&mut self, store: &TimeLoopStore) {
+    pub fn ensure_diff_loaded(&mut self, store: &EpochStore) {
         let Some(step_id) = self.selected_step().map(|s| s.id) else {
             self.cached_diff_step_id = None;
             self.cached_diff.clear();
@@ -238,7 +238,7 @@ impl TuiApp {
         self.cached_diff_step_id = Some(step_id);
     }
 
-    pub fn handle_key_event(&mut self, key: KeyEvent, store: &mut TimeLoopStore) -> Result<()> {
+    pub fn handle_key_event(&mut self, key: KeyEvent, store: &mut EpochStore) -> Result<()> {
         if key.kind == KeyEventKind::Release {
             return Ok(());
         }
@@ -260,7 +260,7 @@ impl TuiApp {
         }
     }
 
-    fn handle_normal_key(&mut self, key: KeyEvent, store: &mut TimeLoopStore) -> Result<()> {
+    fn handle_normal_key(&mut self, key: KeyEvent, store: &mut EpochStore) -> Result<()> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
 
@@ -347,7 +347,7 @@ impl TuiApp {
         Ok(())
     }
 
-    fn handle_search_key(&mut self, key: KeyEvent, store: &mut TimeLoopStore) -> Result<()> {
+    fn handle_search_key(&mut self, key: KeyEvent, store: &mut EpochStore) -> Result<()> {
         match key.code {
             KeyCode::Esc => {
                 self.search_query.clear();
@@ -388,7 +388,7 @@ impl TuiApp {
         &mut self,
         key: KeyEvent,
         selected: usize,
-        store: &mut TimeLoopStore,
+        store: &mut EpochStore,
     ) -> Result<()> {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
@@ -441,7 +441,7 @@ impl TuiApp {
         &mut self,
         key: KeyEvent,
         target_id: u64,
-        store: &mut TimeLoopStore,
+        store: &mut EpochStore,
     ) -> Result<()> {
         match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
@@ -543,11 +543,8 @@ impl TuiApp {
             ));
         }
 
-        let header = Paragraph::new(Line::from(spans)).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" TimeLoop Terminal "),
-        );
+        let header = Paragraph::new(Line::from(spans))
+            .block(Block::default().borders(Borders::ALL).title(" Epoch "));
         frame.render_widget(header, area);
     }
 
@@ -832,7 +829,7 @@ impl TuiApp {
     }
 }
 
-pub fn run_tui(store: &mut TimeLoopStore) -> Result<()> {
+pub fn run_tui(store: &mut EpochStore) -> Result<()> {
     let mut app = TuiApp::new(store)?;
     let mut guard = TerminalGuard::enter()?;
 
@@ -1086,10 +1083,10 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::CONTROL)
     }
 
-    fn setup_test_store() -> (TempDir, TimeLoopStore) {
+    fn setup_test_store() -> (TempDir, EpochStore) {
         let temp = TempDir::new().expect("tempdir");
         fs::write(temp.path().join("app.txt"), "v0\n").expect("write app.txt");
-        let (mut store, _) = TimeLoopStore::init(temp.path()).expect("init");
+        let (mut store, _) = EpochStore::init(temp.path()).expect("init");
 
         store
             .run_command(

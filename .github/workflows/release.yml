@@ -40,19 +40,19 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           mkdir -p artifacts
-          tar -czf "artifacts/timeloop-${{ matrix.os }}.tar.gz" -C target/release timeloop
+          tar -czf "artifacts/epoch-${{ matrix.os }}.tar.gz" -C target/release epoch
 
       - name: Package release binary (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path artifacts | Out-Null
-          Compress-Archive -Path target/release/timeloop.exe -DestinationPath "artifacts/timeloop-${{ matrix.os }}.zip"
+          Compress-Archive -Path target/release/epoch.exe -DestinationPath "artifacts/epoch-${{ matrix.os }}.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: timeloop-${{ matrix.os }}
+          name: epoch-${{ matrix.os }}
           path: artifacts/*
 
   create-release:

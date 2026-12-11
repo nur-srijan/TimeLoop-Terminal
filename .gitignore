@@ -52,8 +52,7 @@ node_modules/
 # dotenv environment variables file
 .env
 
-# TimeLoop Terminal specific
-.timeloop/
-timeloop-data/
+# Epoch specific
+.epoch/
 *.db
 *.db-*

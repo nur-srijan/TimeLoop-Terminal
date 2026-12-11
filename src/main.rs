@@ -2,16 +2,16 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use timeloop_terminal::export::{export_steps, ExportFormat, ExportOptions};
-use timeloop_terminal::model::{DiffSummary, FileChangeKind, Step, StepKind};
-use timeloop_terminal::snapshot::FileDiff;
-use timeloop_terminal::{Result, TimeLoopStore};
+use epoch_cli::export::{export_steps, ExportFormat, ExportOptions};
+use epoch_cli::model::{DiffSummary, FileChangeKind, Step, StepKind};
+use epoch_cli::snapshot::FileDiff;
+use epoch_cli::{EpochStore, Result};
 
 #[derive(Parser)]
 #[command(
-    name = "timeloop",
+    name = "epoch",
     version,
-    about = "Rewind, replay, and branch your coding sessions"
+    about = "Command-scoped workspace time-travel, instant undo, and ephemeral branching"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -20,10 +20,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Initialize .timeloop/ in the current directory and capture baseline step #0
+    /// Initialize .epoch/ in the current directory and capture baseline step #0
     Init,
 
     /// Execute a command, capturing before/after workspace snapshots and output
+    #[command(visible_alias = "r")]
     Run {
         /// Optional tag label for this step
         #[arg(long)]
@@ -48,6 +49,7 @@ enum Commands {
     },
 
     /// Record a manual workspace snapshot
+    #[command(visible_alias = "chk")]
     Checkpoint {
         /// Optional note describing this checkpoint
         #[arg(short, long)]
@@ -59,9 +61,11 @@ enum Commands {
     },
 
     /// Show active branch, HEAD, blob storage stats, and unrecorded workspace changes
+    #[command(visible_alias = "s")]
     Status,
 
     /// Show step history
+    #[command(visible_alias = "l")]
     Log {
         /// Show history for a specific branch
         #[arg(short, long)]
@@ -96,6 +100,7 @@ enum Commands {
     },
 
     /// Show unified diff between snapshots or live workspace
+    #[command(visible_alias = "d")]
     Diff {
         /// Source step reference (defaults to HEAD)
         from: Option<String>,
@@ -105,6 +110,7 @@ enum Commands {
     },
 
     /// Restore workspace to the state before HEAD and move HEAD back
+    #[command(visible_alias = "u")]
     Undo {
         /// Preview changes without modifying workspace or HEAD
         #[arg(long)]
@@ -158,6 +164,7 @@ enum Commands {
     },
 
     /// Switch to another branch and restore its workspace files
+    #[command(visible_alias = "co")]
     Checkout {
         /// Branch name to switch to
         branch: String,
@@ -193,7 +200,7 @@ enum Commands {
     /// Launch the interactive terminal UI
     Ui,
 
-    /// Prune unreferenced object blobs from .timeloop/objects
+    /// Prune unreferenced object blobs from .epoch/objects
     Gc,
 }
 
@@ -285,11 +292,11 @@ fn dispatch(command: Commands) -> Result<i32> {
 
     match command {
         Commands::Init => {
-            let (store, step0) = TimeLoopStore::init(&cwd)?;
+            let (store, step0) = EpochStore::init(&cwd)?;
             println!(
-                "{} Initialized TimeLoop in {}",
+                "{} Initialized Epoch in {}",
                 pal.green("✓"),
-                pal.bold(&store.timeloop_dir().display().to_string())
+                pal.bold(&store.epoch_dir().display().to_string())
             );
             println!(
                 "  Baseline step {} on branch {} (snapshot {})",
@@ -306,7 +313,7 @@ fn dispatch(command: Commands) -> Result<i32> {
             no_redact,
             cmd,
         } => {
-            let (mut store, created) = TimeLoopStore::open_or_init(&cwd)?;
+            let (mut store, created) = EpochStore::open_or_init(&cwd)?;
             let step = store.run_command(cmd, shell, &cwd, tag, no_redact)?;
             let exit_code = step.exit_code.unwrap_or(0);
             let err_pal = Palette::stderr();
@@ -323,14 +330,14 @@ fn dispatch(command: Commands) -> Result<i32> {
                 .map(|t| format!(" {}", err_pal.magenta(&format!("[{t}]"))))
                 .unwrap_or_default();
             let init_part = if created {
-                " (initialized .timeloop/)"
+                " (initialized .epoch/)"
             } else {
                 ""
             };
 
             eprintln!(
                 "{} {} {}{} ({}) {}",
-                err_pal.dim("[timeloop]"),
+                err_pal.dim("[epoch]"),
                 err_pal.cyan(&format!("#{}", step.id)),
                 badge,
                 tag_part,
@@ -340,7 +347,7 @@ fn dispatch(command: Commands) -> Result<i32> {
             if !init_part.is_empty() {
                 eprintln!(
                     "{} {}",
-                    err_pal.dim("[timeloop]"),
+                    err_pal.dim("[epoch]"),
                     err_pal.dim(init_part.trim())
                 );
             }
@@ -349,7 +356,7 @@ fn dispatch(command: Commands) -> Result<i32> {
         }
 
         Commands::Checkpoint { message, tag } => {
-            let mut store = TimeLoopStore::open(&cwd)?;
+            let mut store = EpochStore::open(&cwd)?;
             let step = store.checkpoint(message, tag, StepKind::Checkpoint)?;
             let tag_part = step
                 .tag
@@ -377,7 +384,7 @@ fn dispatch(command: Commands) -> Result<i32> {
         }
 
         Commands::Status => {
-            let store = TimeLoopStore::open(&cwd)?;
+            let store = EpochStore::open(&cwd)?;
             let status = store.status()?;
             let head_str = status
                 .head_step
@@ -424,7 +431,7 @@ fn dispatch(command: Commands) -> Result<i32> {
             limit,
             grep,
         } => {
-            let store = TimeLoopStore::open(&cwd)?;
+            let store = EpochStore::open(&cwd)?;
             let state = store.state()?;
             let active_head = state.branches.get(&state.active_branch).copied().flatten();
             let steps = store.log(branch.as_deref(), all, limit, grep.as_deref())?;
@@ -471,7 +478,7 @@ fn dispatch(command: Commands) -> Result<i32> {
             output,
             diff,
         } => {
-            let store = TimeLoopStore::open(&cwd)?;
+            let store = EpochStore::open(&cwd)?;
             let step_id = store.resolve_ref(&reference)?;
             let step = store.load_step(step_id)?;
 
@@ -526,7 +533,7 @@ fn dispatch(command: Commands) -> Result<i32> {
         }
 
         Commands::Diff { from, to } => {
-            let store = TimeLoopStore::open(&cwd)?;
+            let store = EpochStore::open(&cwd)?;
             let (summary, file_diffs) = store.diff_refs(from.as_deref(), to.as_deref())?;
 
             if summary.is_empty() && file_diffs.is_empty() {
@@ -545,7 +552,7 @@ fn dispatch(command: Commands) -> Result<i32> {
         }
 
         Commands::Undo { dry_run, force } => {
-            let mut store = TimeLoopStore::open(&cwd)?;
+            let mut store = EpochStore::open(&cwd)?;
             let outcome = store.undo(dry_run, force)?;
 
             if outcome.dry_run {
@@ -566,7 +573,7 @@ fn dispatch(command: Commands) -> Result<i32> {
 
             if let Some(cp_id) = outcome.safety_checkpoint_id {
                 println!(
-                    "{} Saved dirty workspace as safety checkpoint {} (recover with: timeloop rewind #{})",
+                    "{} Saved dirty workspace as safety checkpoint {} (recover with: epoch rewind #{})",
                     pal.yellow("!"),
                     pal.cyan(&format!("#{cp_id}")),
                     cp_id
@@ -591,7 +598,7 @@ fn dispatch(command: Commands) -> Result<i32> {
             dry_run,
             force,
         } => {
-            let mut store = TimeLoopStore::open(&cwd)?;
+            let mut store = EpochStore::open(&cwd)?;
             let outcome = store.rewind(&reference, before, dry_run, force)?;
             let mode_note = if before { " (pre-step state)" } else { "" };
 
@@ -614,7 +621,7 @@ fn dispatch(command: Commands) -> Result<i32> {
 
             if let Some(cp_id) = outcome.safety_checkpoint_id {
                 println!(
-                    "{} Saved dirty workspace as safety checkpoint {} (recover with: timeloop rewind #{})",
+                    "{} Saved dirty workspace as safety checkpoint {} (recover with: epoch rewind #{})",
                     pal.yellow("!"),
                     pal.cyan(&format!("#{cp_id}")),
                     cp_id
@@ -639,7 +646,7 @@ fn dispatch(command: Commands) -> Result<i32> {
             switch,
             delete,
         } => {
-            let mut store = TimeLoopStore::open(&cwd)?;
+            let mut store = EpochStore::open(&cwd)?;
             if let Some(del_name) = delete {
                 store.delete_branch(&del_name)?;
                 println!("{} Deleted branch {}", pal.green("✓"), pal.bold(&del_name));
@@ -681,7 +688,7 @@ fn dispatch(command: Commands) -> Result<i32> {
             dry_run,
             force,
         } => {
-            let mut store = TimeLoopStore::open(&cwd)?;
+            let mut store = EpochStore::open(&cwd)?;
             let outcome = store.checkout(&branch, dry_run, force)?;
 
             if outcome.dry_run {
@@ -702,7 +709,7 @@ fn dispatch(command: Commands) -> Result<i32> {
 
             if let Some(cp_id) = outcome.safety_checkpoint_id {
                 println!(
-                    "{} Saved dirty workspace as safety checkpoint {} (recover with: timeloop rewind #{})",
+                    "{} Saved dirty workspace as safety checkpoint {} (recover with: epoch rewind #{})",
                     pal.yellow("!"),
                     pal.cyan(&format!("#{cp_id}")),
                     cp_id
@@ -727,7 +734,7 @@ fn dispatch(command: Commands) -> Result<i32> {
             only_ok,
             output,
         } => {
-            let store = TimeLoopStore::open(&cwd)?;
+            let store = EpochStore::open(&cwd)?;
             let state = store.state()?;
             let branch_name = branch.unwrap_or(state.active_branch);
             let steps = store.branch_history(Some(&branch_name))?;
@@ -766,13 +773,13 @@ fn dispatch(command: Commands) -> Result<i32> {
         }
 
         Commands::Ui => {
-            let mut store = TimeLoopStore::open(&cwd)?;
-            timeloop_terminal::tui::run_tui(&mut store)?;
+            let mut store = EpochStore::open(&cwd)?;
+            epoch_cli::tui::run_tui(&mut store)?;
             Ok(0)
         }
 
         Commands::Gc => {
-            let store = TimeLoopStore::open(&cwd)?;
+            let store = EpochStore::open(&cwd)?;
             let outcome = store.gc()?;
             println!(
                 "{} GC complete: pruned {} of {} blob(s), freed {}; {} blob(s) remaining ({})",
